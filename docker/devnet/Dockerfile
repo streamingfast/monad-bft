@@ -87,7 +87,11 @@ ENV GIT_MODIFIED=$GIT_MODIFIED
 
 # Builder
 COPY . .
-RUN ASMFLAGS="-march=haswell" CFLAGS="-march=haswell -fno-omit-frame-pointer" CXXFLAGS="-march=haswell -fno-omit-frame-pointer" \
+# The execution C++ precompiled header includes <evmc/evmc.h> but the monad_core target does not
+# get the evmc include directory from CMake, so hand it to the compiler. Set the commit hash too:
+# the build context has no .git for CMake to ask.
+ENV GIT_COMMIT_HASH=$GIT_TAG_VERSION
+RUN ASMFLAGS="-march=haswell" CFLAGS="-march=haswell -fno-omit-frame-pointer" CXXFLAGS="-march=haswell -fno-omit-frame-pointer -isystem /usr/src/monad-bft/monad-execution/third_party/evmc/include" \
     RUSTFLAGS="-C target-cpu=haswell -C force-frame-pointers=yes" CC=gcc-15 CXX=g++-15 cargo build --release --bin monad-node --bin monad-keystore --bin monad-debug-node --example ledger-tail --example wal2json --example triedb-bench --example sign-name-record && \
     mv target/release/monad-node monad-node && \
     mv target/release/monad-keystore keystore && \

@@ -103,7 +103,11 @@ RUN sed -Ei \
       Cargo.toml \
     && ! grep -n 'git = "https://github.com/category-labs' Cargo.toml
 
-RUN ASMFLAGS="-march=haswell" CFLAGS="-march=haswell -fno-omit-frame-pointer" CXXFLAGS="-march=haswell -fno-omit-frame-pointer" \
+# The execution C++ precompiled header includes <evmc/evmc.h> but the monad_core target does not
+# get the evmc include directory from CMake, so hand it to the compiler. Set the commit hash too:
+# the build context has no .git for CMake to ask.
+ENV GIT_COMMIT_HASH=$GIT_TAG_VERSION
+RUN ASMFLAGS="-march=haswell" CFLAGS="-march=haswell -fno-omit-frame-pointer" CXXFLAGS="-march=haswell -fno-omit-frame-pointer -isystem /usr/src/monad-bft/monad-execution/third_party/evmc/include" \
     RUSTFLAGS="-C target-cpu=haswell -C force-frame-pointers=yes" CC=gcc-15 CXX=g++-15 cargo build --release -p monad-rpc --bin monad-rpc && \
     mv target/release/monad-rpc /usr/src/monad-bft/rpc && \
     cd /usr/src/monad-bft && \
