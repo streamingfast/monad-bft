@@ -9,6 +9,14 @@ changelog. The release workflow looks up the section matching the tag being rele
 publishes it as the GitHub release notes, so rename `## Unreleased` to the tag name (for
 example `## v0.15.3-fh3.0`) before tagging — the release job fails if no section matches.
 
+## v0.17.1-fh3.1-2
+
+> [!NOTE]
+> Re-release of v0.17.1-fh3.1 with the `monad-node` / `monad-rpc` image builds fixed, no code change.
+
+* Fix the execution C++ build in both images failing with `fatal error: evmc/evmc.h: No such file or directory`.
+* Fix the image jobs failing at `Setup Docker Buildx` with a Docker Hub `unauthorized` error by logging in to Docker Hub first.
+
 ## v0.17.1-fh3.1
 
 * Bumped to [v0.17.1](https://github.com/category-labs/monad-bft/releases/tag/v0.17.1), skipping the unreleased `v0.16.6-fh3.1` (included here) and `v0.17.0`.
