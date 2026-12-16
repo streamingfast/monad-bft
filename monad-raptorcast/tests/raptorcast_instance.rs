@@ -36,7 +36,7 @@ use monad_peer_discovery::{mock::NopDiscovery, MonadNameRecord, NameRecord};
 use monad_raptorcast::{
     create_dataplane_for_tests, new_defaulted_raptorcast_for_tests,
     new_defaulted_raptorcast_for_tests_with_name_records,
-    packet::{build_messages, regular},
+    packet::{build_messages, deterministic},
     raptorcast_secondary::{
         group_message::FullNodesGroupMessage, SecondaryOutboundMessage,
         SecondaryRaptorCastModeConfig,
@@ -62,18 +62,11 @@ type PubKeyType = CertificateSignaturePubKey<SignatureType>;
 // A previous version of the R10 managed decoder did not handle this correctly and would panic.
 #[test]
 pub fn different_symbol_sizes() {
-    let rebroadcast_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let rebroadcast_addr = rebroadcast_socket.local_addr().unwrap();
-
-    let (tx_nodeid, tx_keypair, rx_nodeid, known_addresses, _rx_addr) =
-        set_up_test(Some(rebroadcast_addr));
+    let (tx_nodeid, tx_keypair, rx_nodeid, known_addresses, _rx_addr) = set_up_test(None);
 
     let message: Bytes = vec![0; 100 * 1000].into();
 
     let tx_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    rebroadcast_socket
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
 
     // Generate differently-sized encoded symbols that look like they are part of the same
     // message.  For the RaptorCast receiver to think that they are part of the same message,
@@ -99,7 +92,7 @@ pub fn different_symbol_sizes() {
             message.clone(),
             Redundancy::from_u8(2),
             0, // unix_ts_ms
-            BuildTarget::raptorcast(group),
+            BuildTarget::Broadcast(group),
             &known_addresses,
         );
 
@@ -120,15 +113,6 @@ pub fn different_symbol_sizes() {
 
     // Wait for RaptorCast instance to catch up.
     std::thread::sleep(Duration::from_millis(200));
-
-    // Verify that the rebroadcast target receives the first symbol.
-    let _ = rebroadcast_socket.recv(&mut []).unwrap();
-
-    // Verify that the rebroadcast target never receives another symbol of different length.
-    assert_eq!(
-        rebroadcast_socket.recv(&mut []).unwrap_err().kind(),
-        ErrorKind::WouldBlock
-    );
 }
 
 // Try to crash the R10 decoder by feeding it more than 2^16 encoded symbols.
@@ -154,7 +138,7 @@ pub fn buffer_count_overflow() {
         message,
         Redundancy::from_u8(2),
         0, // unix_ts_ms
-        BuildTarget::raptorcast(group),
+        BuildTarget::Broadcast(group),
         &known_addresses,
     );
 
@@ -204,7 +188,7 @@ pub fn valid_rebroadcast() {
     let rebroadcast_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let rebroadcast_addr = rebroadcast_socket.local_addr().unwrap();
 
-    let (tx_nodeid, tx_keypair, rx_nodeid, known_addresses, _rx_addr) =
+    let (tx_nodeid, tx_keypair, _rx_nodeid, known_addresses, rx_addr) =
         set_up_test(Some(rebroadcast_addr));
 
     let message: Bytes = vec![0; 4 * 1000].into();
@@ -214,25 +198,36 @@ pub fn valid_rebroadcast() {
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
 
-    let valset = BTreeMap::from([(rx_nodeid, Stake::ONE), (tx_nodeid, Stake::ONE)]);
+    // The sender and the receiver must share the validator set for
+    // the deterministic chunk assignment to agree.
+    let valset: BTreeMap<_, _> = known_addresses
+        .keys()
+        .map(|node_id| (*node_id, Stake::ONE))
+        .collect();
     let validators = ValidatorSet::new_unchecked(valset);
     let group_map: ValidatorGroupMap<_> = [(Epoch(0), validators)].into();
     let group = PrimaryBroadcastGroup::of_epoch(Epoch(0), &tx_nodeid, &group_map).unwrap();
 
-    let messages = build_messages::<SignatureType>(
+    // Only send the chunks assigned to the receiver, so every chunk it
+    // gets is one it is responsible for rebroadcasting.
+    let messages: Vec<_> = build_messages::<SignatureType>(
         &tx_keypair,
         DEFAULT_SEGMENT_SIZE,
         message,
-        regular::MAX_REDUNDANCY, // redundancy,
-        0,                       // unix_ts_ms
-        BuildTarget::raptorcast(group),
+        Redundancy::from_u8(2),
+        0, // unix_ts_ms
+        BuildTarget::raptorcast(group, Round(1)),
         &known_addresses,
-    );
+    )
+    .into_iter()
+    .filter(|(dest, _)| *dest == rx_addr)
+    .collect();
+    assert!(!messages.is_empty());
 
     for i in 0..=1 {
         let mut num_chunks = 0;
         for message in &messages {
-            for chunk in message.1.chunks(usize::from(DEFAULT_SEGMENT_SIZE)) {
+            for chunk in message.1.chunks(deterministic::DEFAULT_SEGMENT_LEN) {
                 tx_socket.send_to(chunk, message.0).unwrap();
 
                 num_chunks += 1;
@@ -301,7 +296,7 @@ pub fn set_up_test(
     let rx_nodeid = NodeId::new(rx_keypair.pubkey());
 
     let dataplane = create_dataplane_for_tests(false);
-    let rx_addr_v4 = dataplane.non_auth_addr;
+    let rx_addr_v4 = dataplane.auth_addr;
     let rx_addr = SocketAddr::V4(rx_addr_v4);
 
     let tx_addr = socket_addr_v4(
@@ -403,15 +398,8 @@ fn socket_addr_v4(addr: SocketAddr) -> SocketAddrV4 {
 }
 
 fn test_name_record(keypair: &KeyPair, addr: SocketAddrV4) -> MonadNameRecord<SignatureType> {
-    let name_record = NameRecord::new_with_ports(
-        *addr.ip(),
-        addr.port(),
-        Some(addr.port()),
-        addr.port(),
-        None,
-        None,
-        1,
-    );
+    let name_record =
+        NameRecord::new_with_ports(*addr.ip(), addr.port(), None, addr.port(), None, None, 1);
     MonadNameRecord::new(name_record, keypair)
 }
 
@@ -563,7 +551,7 @@ async fn raptorcast_forwards_fullnodes_group_invite_at_cold_start() {
     // Only the fullnode is a real RaptorCast instance; the validator side just
     // constructs and sends a packet manually, so it needs no dataplane.
     let fullnode_dp = create_dataplane_for_tests(false);
-    let fullnode_addr = fullnode_dp.non_auth_addr;
+    let fullnode_addr = fullnode_dp.auth_addr;
 
     let known_addresses: HashMap<NodeId<PubKeyType>, SocketAddrV4> =
         [(fullnode_nodeid, fullnode_addr)].into_iter().collect();
@@ -701,21 +689,9 @@ async fn publish_to_full_nodes() {
     let full_node2_dp = create_dataplane_for_tests(false);
 
     let (known_addresses, name_records) = test_peer_maps([
-        (
-            validator_nodeid,
-            &validator_keypair,
-            validator_dp.non_auth_addr,
-        ),
-        (
-            full_node1_id,
-            &full_node1_keypair,
-            full_node1_dp.non_auth_addr,
-        ),
-        (
-            full_node2_id,
-            &full_node2_keypair,
-            full_node2_dp.non_auth_addr,
-        ),
+        (validator_nodeid, &validator_keypair, validator_dp.auth_addr),
+        (full_node1_id, &full_node1_keypair, full_node1_dp.auth_addr),
+        (full_node2_id, &full_node2_keypair, full_node2_dp.auth_addr),
     ]);
 
     // 3. Create services with known addresses
@@ -828,7 +804,7 @@ async fn primary_raptorcast_builds_once_per_round() {
         (
             validator1_nodeid,
             &validator1_keypair,
-            validator1_dp.non_auth_addr,
+            validator1_dp.auth_addr,
         ),
         (validator2_nodeid, &validator2_keypair, validator2_addr),
     ]);
@@ -903,11 +879,7 @@ async fn secondary_raptorcast_builds_once_per_round() {
 
     let validator_dp = create_dataplane_for_tests(false);
     let (known_addresses, name_records) = test_peer_maps([
-        (
-            validator_nodeid,
-            &validator_keypair,
-            validator_dp.non_auth_addr,
-        ),
+        (validator_nodeid, &validator_keypair, validator_dp.auth_addr),
         (full_node_id, &full_node_keypair, full_node_addr),
     ]);
 
@@ -1064,12 +1036,14 @@ async fn test_priority_messages() {
     let tx_dataplane = create_dataplane_for_tests(false);
     let rx_dataplane = create_dataplane_for_tests(false);
 
-    let (known_addresses, name_records) = test_peer_maps([
-        (tx_nodeid, tx_key.as_ref(), tx_dataplane.non_auth_addr),
-        (rx_nodeid, rx_key.as_ref(), rx_dataplane.non_auth_addr),
-    ]);
+    let known_addresses: HashMap<NodeId<PubKeyType>, SocketAddrV4> = [
+        (tx_nodeid, tx_dataplane.auth_addr),
+        (rx_nodeid, rx_dataplane.auth_addr),
+    ]
+    .into_iter()
+    .collect();
 
-    let mut tx_rc = new_defaulted_raptorcast_for_tests_with_name_records::<
+    let mut tx_rc = new_defaulted_raptorcast_for_tests::<
         SignatureType,
         MockMessage,
         MockMessage,
@@ -1077,12 +1051,11 @@ async fn test_priority_messages() {
     >(
         tx_dataplane,
         known_addresses.clone(),
-        name_records.clone(),
         tx_key.clone(),
         Epoch(0),
     );
 
-    let mut rx_rc = new_defaulted_raptorcast_for_tests_with_name_records::<
+    let mut rx_rc = new_defaulted_raptorcast_for_tests::<
         SignatureType,
         MockMessage,
         MockMessage,
@@ -1090,7 +1063,6 @@ async fn test_priority_messages() {
     >(
         rx_dataplane,
         known_addresses.clone(),
-        name_records,
         rx_key.clone(),
         Epoch(0),
     );
@@ -1200,17 +1172,17 @@ async fn test_raptorcast_forwarding_priority() {
         (
             validator1_nodeid,
             validator1_key.as_ref(),
-            validator1_dataplane.non_auth_addr,
+            validator1_dataplane.auth_addr,
         ),
         (
             validator2_nodeid,
             validator2_key.as_ref(),
-            validator2_dataplane.non_auth_addr,
+            validator2_dataplane.auth_addr,
         ),
         (
             validator_fullnode_nodeid,
             validator_fullnode_key.as_ref(),
-            validator_fullnode_dataplane.non_auth_addr,
+            validator_fullnode_dataplane.auth_addr,
         ),
     ]);
 

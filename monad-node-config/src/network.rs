@@ -63,6 +63,14 @@ pub struct NodeNetworkConfig {
 
     #[serde(default = "default_enable_udp_mutishot")]
     pub enable_udp_multishot: bool,
+
+    /// Number of independent UDP transmit workers.
+    ///
+    /// Pacing and priority are applied before batches enter the shared dispatch queue.
+    /// Workers have no private queues; thread scheduling can reorder sends across
+    /// batches and priority classes. The kernel may also buffer packets.
+    #[serde(default = "default_udp_tx_workers")]
+    pub udp_tx_workers: usize,
 }
 
 fn default_mtu() -> u16 {
@@ -106,6 +114,10 @@ fn default_enable_udp_mutishot() -> bool {
     true
 }
 
+fn default_udp_tx_workers() -> usize {
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,11 +138,13 @@ mod tests {
     fn udp_peer_bandwidth_defaults_to_one_gbps() {
         let config = parse("max_mbps = 2000");
         assert_eq!((config.max_mbps, config.peer_max_mbps), (2_000, 1_000));
+        assert_eq!(config.udp_tx_workers, 1);
     }
 
     #[test]
     fn udp_bandwidth_is_configurable() {
-        let config = parse("max_mbps = 2000\npeer_max_mbps = 500");
+        let config = parse("max_mbps = 2000\npeer_max_mbps = 500\nudp_tx_workers = 8");
         assert_eq!((config.max_mbps, config.peer_max_mbps), (2_000, 500));
+        assert_eq!(config.udp_tx_workers, 8);
     }
 }
