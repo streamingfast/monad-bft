@@ -70,6 +70,11 @@ RUN rustup toolchain install 1.97.1-x86_64-unknown-linux-gnu
 
 ENV TRIEDB_TARGET=triedb_driver
 
+# RPC lives in category-labs/monad-services since monad-bft v0.17.0. We build that tag here,
+# resolving every monad-bft and monad (execution) crate it pulls from category-labs to the
+# copy in this repository, so the RPC runs the exact code (and execution fork) the node does.
+ARG MONAD_SERVICES_TAG=v0.1.1
+
 ARG GIT_TAG_VERSION
 RUN test -n "$GIT_TAG_VERSION"
 ENV MONAD_VERSION=$GIT_TAG_VERSION
@@ -85,12 +90,25 @@ ENV GIT_TAG=$GIT_TAG
 ENV GIT_MODIFIED=$GIT_MODIFIED
 
 # Builder
-COPY . .
+COPY . /usr/src/monad-bft
+RUN git clone --depth 1 --branch "$MONAD_SERVICES_TAG" https://github.com/category-labs/monad-services.git /usr/src/monad-services
+WORKDIR /usr/src/monad-services
+
+# Point every category-labs git dependency at the local checkout: monad-bft crates at the
+# root of this repository, monad (execution) crates at the `monad-execution` submodule. The
+# build does not pass `--locked`, since the resolved sources differ from the upstream lock file.
+RUN sed -Ei \
+      -e 's|^([a-z0-9_-]+)( *)= \{ git = "https://github.com/category-labs/monad-bft", rev = "[0-9a-f]+" \}|\1\2= { path = "/usr/src/monad-bft/\1" }|' \
+      -e 's|^([a-z0-9_-]+)( *)= \{ git = "https://github.com/category-labs/monad", rev = "[0-9a-f]+" \}|\1\2= { path = "/usr/src/monad-bft/monad-execution/rust/crates/\1" }|' \
+      Cargo.toml \
+    && ! grep -n 'git = "https://github.com/category-labs' Cargo.toml
+
 RUN ASMFLAGS="-march=haswell" CFLAGS="-march=haswell -fno-omit-frame-pointer" CXXFLAGS="-march=haswell -fno-omit-frame-pointer" \
-    RUSTFLAGS="-C target-cpu=haswell -C force-frame-pointers=yes" CC=gcc-15 CXX=g++-15 cargo build --release --bin monad-rpc && \
-    mv target/release/monad-rpc rpc && \
-    cp `ls -Lt $(find target/release | grep -e "libtriedb_driver.so")` . && \
-    ldd $(ls -Lt $(find target/release | grep -e "libtriedb_driver.so")) | docker/filter-dependent-shared-objects.py | xargs -I {} cp {} .
+    RUSTFLAGS="-C target-cpu=haswell -C force-frame-pointers=yes" CC=gcc-15 CXX=g++-15 cargo build --release -p monad-rpc --bin monad-rpc && \
+    mv target/release/monad-rpc /usr/src/monad-bft/rpc && \
+    cd /usr/src/monad-bft && \
+    cp `ls -Lt $(find /usr/src/monad-services/target/release | grep -e "libtriedb_driver.so")` . && \
+    ldd $(ls -Lt $(find /usr/src/monad-services/target/release | grep -e "libtriedb_driver.so")) | docker/filter-dependent-shared-objects.py | xargs -I {} cp {} .
 
 # Runner
 FROM base AS runner

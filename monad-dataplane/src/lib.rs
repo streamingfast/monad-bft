@@ -48,7 +48,7 @@ pub use metrics::DataplaneMetrics;
 pub(crate) const IPV4_HDR_SIZE: u16 = 20;
 pub(crate) const UDP_HDR_SIZE: u16 = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TcpSocketId {
     Raptorcast,
     AuthenticatedRaptorcast,
@@ -97,6 +97,8 @@ pub type TcpSocketHandles = SocketHandles<TcpSocketId, TcpSocketHandle>;
 pub type UdpSocketHandles = SocketHandles<UdpSocketId, UdpSocketHandle>;
 
 pub const DEFAULT_UDP_MAX_QUEUED_BYTES: usize = 100 * 1024 * 1024;
+pub const DEFAULT_UDP_TX_WORKERS: usize = 1;
+pub const MAX_UDP_TX_WORKERS: usize = 64;
 
 /// Configuration for the UDP pacing queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +140,7 @@ pub struct DataplaneBuilder {
     udp_sockets: Vec<(UdpSocketId, SocketAddr)>,
     tcp_sockets: Vec<(TcpSocketId, SocketAddr)>,
     udp_multishot: bool,
+    udp_tx_workers: usize,
 }
 
 impl DataplaneBuilder {
@@ -163,6 +166,7 @@ impl DataplaneBuilder {
             udp_sockets: Vec::new(),
             tcp_sockets: Vec::new(),
             udp_multishot: true,
+            udp_tx_workers: DEFAULT_UDP_TX_WORKERS,
         }
     }
 
@@ -222,6 +226,21 @@ impl DataplaneBuilder {
         self
     }
 
+    /// Sets the number of independent UDP transmit workers.
+    ///
+    /// Pacing and priority are applied before batches enter the shared dispatch queue.
+    /// Workers submit each received batch directly to the kernel, without private queues.
+    /// With multiple workers, thread scheduling can reorder sends across batches,
+    /// including across priority classes. The kernel may also buffer packets.
+    pub fn with_udp_tx_workers(mut self, workers: usize) -> Self {
+        assert!(
+            (1..=MAX_UDP_TX_WORKERS).contains(&workers),
+            "UDP TX workers must be between 1 and {MAX_UDP_TX_WORKERS}"
+        );
+        self.udp_tx_workers = workers;
+        self
+    }
+
     pub fn build(self) -> Dataplane {
         let DataplaneBuilder {
             udp_up_bandwidth_mbps: up_bandwidth_mbps,
@@ -233,6 +252,7 @@ impl DataplaneBuilder {
             udp_sockets,
             tcp_sockets,
             udp_multishot,
+            udp_tx_workers,
         } = self;
 
         udp_pacing_config.validate();
@@ -311,6 +331,7 @@ impl DataplaneBuilder {
                                     pacing: udp_pacing_config,
                                     buffer_size: udp_buffer_size,
                                     use_multishot: udp_multishot,
+                                    workers: udp_tx_workers,
                                 },
                                 udp_bound_addrs_tx,
                                 metrics,
@@ -406,6 +427,17 @@ pub struct UdpSocketReader {
 }
 
 impl UdpSocketReader {
+    pub async fn recv_many(&mut self, messages: &mut Vec<RecvUdpMsg>, limit: usize) -> usize {
+        assert!(limit != 0, "UDP receive batch limit must be non-zero");
+        let received = self.ingress_rx.recv_many(messages, limit).await;
+        assert!(
+            received != 0,
+            "socket {:?} ingress channel closed",
+            self.socket_id
+        );
+        received
+    }
+
     pub async fn recv(&mut self) -> RecvUdpMsg {
         self.ingress_rx
             .recv()
@@ -429,6 +461,10 @@ pub struct UdpSocketHandle {
 }
 
 impl UdpSocketHandle {
+    pub async fn recv_many(&mut self, messages: &mut Vec<RecvUdpMsg>, limit: usize) -> usize {
+        self.reader.recv_many(messages, limit).await
+    }
+
     pub fn split(self) -> (UdpSocketReader, UdpSocketWriter) {
         (self.reader, self.writer)
     }
@@ -602,7 +638,7 @@ impl TcpSocketReader {
 pub struct TcpSocketWriter {
     socket_id: TcpSocketId,
     socket_addr: SocketAddr,
-    egress_tx: mpsc::Sender<(SocketAddr, TcpMsg)>,
+    egress_tx: mpsc::Sender<(TcpSocketId, SocketAddr, TcpMsg)>,
     msgs_dropped: Arc<AtomicUsize>,
     metrics: DataplaneMetrics,
 }
@@ -611,7 +647,7 @@ impl TcpSocketWriter {
     pub fn write(&self, addr: SocketAddr, msg: TcpMsg) {
         let msg_length = msg.msg.len();
 
-        match self.egress_tx.try_send((addr, msg)) {
+        match self.egress_tx.try_send((self.socket_id, addr, msg)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 self.metrics.tcp_egress_messages_dropped.inc();

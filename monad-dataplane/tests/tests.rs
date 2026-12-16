@@ -24,7 +24,7 @@ use std::{
 
 use futures::{channel::oneshot, executor, FutureExt};
 use monad_dataplane::{
-    tcp::tx::{MSG_WAIT_TIMEOUT, QUEUED_MESSAGE_BYTE_LIMIT, QUEUED_MESSAGE_LIMIT},
+    tcp::tx::{QUEUED_MESSAGE_BYTE_LIMIT, QUEUED_MESSAGE_LIMIT},
     udp::DEFAULT_SEGMENT_SIZE,
     BroadcastMsg, DataplaneBuilder, RecvUdpMsg, TcpMsg, TcpSocketId, UdpSocketId, UnicastMsg,
 };
@@ -78,9 +78,12 @@ fn udp_broadcast() {
         stride: DEFAULT_SEGMENT_SIZE,
     });
 
-    for _ in 0..num_msgs {
-        let msg: RecvUdpMsg = executor::block_on(rx_socket.recv());
-
+    let mut messages = Vec::with_capacity(num_msgs);
+    while messages.len() < num_msgs {
+        let remaining = num_msgs - messages.len();
+        executor::block_on(rx_socket.recv_many(&mut messages, remaining));
+    }
+    for msg in messages {
         assert_eq!(msg.src_addr, tx_addr);
         assert_eq!(msg.payload, payload);
     }
@@ -121,6 +124,56 @@ fn udp_unicast() {
 
         assert_eq!(msg.src_addr, tx_addr);
         assert_eq!(msg.payload, payload);
+    }
+}
+
+#[test]
+#[timeout(5000)]
+fn udp_parallel_tx_workers() {
+    once_setup();
+
+    const WORKERS: usize = 4;
+    const MESSAGES_PER_WORKER: u8 = 32;
+    let receivers: [UdpSocket; WORKERS] =
+        std::array::from_fn(|_| UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap());
+    for receiver in &receivers {
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+    }
+
+    let bind_addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+    let mut tx = DataplaneBuilder::new(UP_BANDWIDTH_MBPS)
+        .with_udp_tx_workers(WORKERS)
+        .with_udp_sockets([(UdpSocketId::Raptorcast, bind_addr)])
+        .build();
+    assert!(tx.block_until_ready(Duration::from_secs(1)));
+    let tx_socket = tx.udp_sockets.take(UdpSocketId::Raptorcast).unwrap();
+    let tx_addr = tx_socket.local_addr();
+
+    for sequence in 0..MESSAGES_PER_WORKER {
+        for (worker, receiver) in receivers.iter().enumerate() {
+            tx_socket.write(
+                receiver.local_addr().unwrap(),
+                vec![worker as u8, sequence].into(),
+                2,
+            );
+        }
+        sleep(Duration::from_millis(1));
+    }
+
+    for (worker, receiver) in receivers.iter().enumerate() {
+        let mut sequences = Vec::with_capacity(MESSAGES_PER_WORKER.into());
+        for _ in 0..MESSAGES_PER_WORKER {
+            let mut payload = [0; 2];
+            let (length, source) = receiver.recv_from(&mut payload).unwrap();
+            assert_eq!(length, payload.len());
+            assert_eq!(source, tx_addr);
+            assert_eq!(payload[0], worker as u8);
+            sequences.push(payload[1]);
+        }
+        sequences.sort_unstable();
+        assert_eq!(sequences, (0..MESSAGES_PER_WORKER).collect::<Vec<_>>());
     }
 }
 
@@ -187,11 +240,11 @@ fn udp_direct_socket() {
     }
 }
 
-// This verifies that the TCP transmit task recovers from a peer transmit
-// task exiting after a timeout.
+// A connection is reused after the old writer idle deadline, before its
+// shared connection idle deadline expires.
 #[test]
-#[timeout(10000)]
-fn tcp_very_slow() {
+#[timeout(20000)]
+fn tcp_reuses_connection_after_idle() {
     once_setup();
 
     let bind_addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
@@ -212,7 +265,8 @@ fn tcp_very_slow() {
         .collect();
 
     let tcp_socket = tx.tcp_sockets.take(TcpSocketId::Raptorcast).unwrap();
-    for _ in 0..num_msgs {
+    let mut peer_addr = None;
+    for i in 0..num_msgs {
         let (sender, receiver) = oneshot::channel::<()>();
 
         tcp_socket.write(
@@ -225,13 +279,17 @@ fn tcp_very_slow() {
 
         assert!(executor::block_on(receiver).is_ok());
 
-        sleep(2 * MSG_WAIT_TIMEOUT);
-    }
-
-    for _ in 0..num_msgs {
         let recv_msg = executor::block_on(rx_socket.recv());
-
         assert_eq!(recv_msg.payload, payload);
+        if let Some(addr) = peer_addr {
+            assert_eq!(recv_msg.src_addr, addr, "idle connection must be reused");
+        }
+        peer_addr = Some(recv_msg.src_addr);
+        if i + 1 < num_msgs {
+            // Exceeds the old 4s writer idle deadline while staying below
+            // the 10s idle deadline shared by both directions.
+            sleep(Duration::from_secs(5));
+        }
     }
 }
 

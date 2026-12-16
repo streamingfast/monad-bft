@@ -9,6 +9,18 @@ changelog. The release workflow looks up the section matching the tag being rele
 publishes it as the GitHub release notes, so rename `## Unreleased` to the tag name (for
 example `## v0.15.3-fh3.0`) before tagging — the release job fails if no section matches.
 
+## v0.17.1-fh3.1
+
+* Bumped to [v0.17.1](https://github.com/category-labs/monad-bft/releases/tag/v0.17.1), skipping the unreleased `v0.16.6-fh3.1` (included here) and `v0.17.0`.
+* `monad-execution` points at the StreamingFast monad fork `v0.17.1-fh3.1`. Execution events now record the EIP-7702 authorization `y_parity` as a full byte instead of a bool, so `monad-exec-events` consumers (the Firehose tracer) must be rebuilt against this version.
+* The RPC moved upstream to [monad-services](https://github.com/category-labs/monad-services) in `v0.17.0`. The `monad-rpc` image is now built from `monad-services` `v0.1.1`, with every monad-bft and execution crate resolved to this repository and its `monad-execution` submodule, so it runs the same code as `monad-node`. The image name and tag scheme are unchanged.
+* Update the `monad-eth-txpool` tests for unknown and zero-balance senders to the fork's behavior (accepted into the pool, the execution layer validates the balance).
+* Fix the `monad-node` image build failing on `release/**` with "The hosted runner lost communication with the server" by adding swap to the build runner.
+
+> [!WARNING]
+> Upstream `v0.17.0` consensus changes that need node configuration changes:
+> raptorcast v0 is removed (delete `deterministic_raptorcast_rollout` from `node.toml`) and only authenticated UDP remains (`authenticated_bind_address_port`, 8001 by convention).
+
 ## v0.16.6-fh3.1
 
 * Bumped to [v0.16.6](https://github.com/category-labs/monad-bft/releases/tag/v0.16.6).

@@ -42,10 +42,7 @@ use monad_peer_discovery::{
     mock::{NopDiscovery, NopDiscoveryBuilder},
     MonadNameRecord, NameRecord,
 };
-use monad_raptorcast::{
-    create_dataplane_for_tests, v1_rollout::DeterministicProtocolRolloutStage, DataplaneHandles,
-    RaptorCastEvent,
-};
+use monad_raptorcast::{create_dataplane_for_tests, DataplaneHandles, RaptorCastEvent};
 use monad_secp::{KeyPair, SecpSignature};
 use monad_types::{Deserializable, Epoch, NodeId, Round, Serializable, Stake};
 use monad_validator::{
@@ -153,7 +150,7 @@ impl ValidatorInfo {
         let name_record = NameRecord::new_with_ports(
             Ipv4Addr::new(127, 0, 0, 1),
             dp.tcp_addr.port(),
-            Some(dp.non_auth_addr.port()),
+            None,
             dp.auth_addr.port(),
             None,
             None,
@@ -236,8 +233,6 @@ fn spawn_validator(
                 invite_future_dist_max: Round(5),
                 invite_accept_heartbeat_ms: 100,
             },
-            // pin v1 semantics regardless of the current rollout stage
-            deterministic_protocol_rollout: DeterministicProtocolRolloutStage::AlwaysV1,
         };
 
         let shared_pd = Arc::new(Mutex::new(PeerDiscoveryDriver::new(NopDiscoveryBuilder {
@@ -267,7 +262,6 @@ fn spawn_validator(
                 monad_raptorcast::auth::NoopAuthProtocol::new(),
             ),
             None,
-            Some(dataplane.non_authenticated_socket),
             dataplane.control,
             shared_pd,
             EPOCH_1,
@@ -317,7 +311,7 @@ async fn run_epoch_boundary_scenario() {
     let known_addresses: HashMap<_, _> = infos
         .iter()
         .zip(dataplanes.iter())
-        .map(|(v, dp)| (v.nodeid, dp.non_auth_addr))
+        .map(|(v, dp)| (v.nodeid, dp.auth_addr))
         .collect();
 
     let (cmd_txs, mut logs): (Vec<_>, Vec<_>) = infos

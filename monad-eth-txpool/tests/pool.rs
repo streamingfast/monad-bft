@@ -1022,13 +1022,13 @@ fn test_insert_unknown_account() {
         make_test_block_policy,
         Some(BTreeMap::default()),
         [
+            // The fork accepts transactions from unknown or zero-balance senders since the
+            // lagged state may not know the account yet, the execution layer validates the
+            // balance authoritatively.
             TxPoolTestEvent::InsertTxs {
-                txs: vec![(&tx1, false)],
-                expected_pool_size_change: 0,
+                txs: vec![(&tx1, true)],
+                expected_pool_size_change: 1,
             },
-            TxPoolTestEvent::Block(Arc::new(|pool| {
-                assert!(pool.is_empty());
-            })),
             TxPoolTestEvent::CreateProposal {
                 base_fee: BASE_FEE_PER_GAS,
                 tx_limit: 1,
@@ -1055,13 +1055,13 @@ fn test_insert_legacy_low_balance() {
             AccountState::empty_account(),
         )])),
         [
+            // The fork accepts transactions from unknown or zero-balance senders since the
+            // lagged state may not know the account yet, the execution layer validates the
+            // balance authoritatively.
             TxPoolTestEvent::InsertTxs {
-                txs: vec![(&tx, false)],
-                expected_pool_size_change: 0,
+                txs: vec![(&tx, true)],
+                expected_pool_size_change: 1,
             },
-            TxPoolTestEvent::Block(Arc::new(|pool| {
-                assert!(pool.is_empty());
-            })),
             TxPoolTestEvent::CreateProposal {
                 base_fee: BASE_FEE_PER_GAS,
                 tx_limit: 1,
@@ -1141,13 +1141,13 @@ fn test_insert_1559_low_balance() {
             AccountState::new_with_balance(Balance::ZERO),
         )])),
         [
+            // The fork accepts transactions from unknown or zero-balance senders since the
+            // lagged state may not know the account yet, the execution layer validates the
+            // balance authoritatively.
             TxPoolTestEvent::InsertTxs {
-                txs: vec![(&tx, false)],
-                expected_pool_size_change: 0,
+                txs: vec![(&tx, true)],
+                expected_pool_size_change: 1,
             },
-            TxPoolTestEvent::Block(Arc::new(|pool| {
-                assert!(pool.is_empty());
-            })),
             TxPoolTestEvent::CreateProposal {
                 base_fee: BASE_FEE_PER_GAS,
                 tx_limit: 1,
