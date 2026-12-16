@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     name: Build ${{ matrix.image }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'streamingfast/monad-bft' && 'sf-ubuntu-24.04-16core' || 'ubuntu-24.04' }}
 
     strategy:
       fail-fast: false
@@ -35,28 +35,6 @@ jobs:
       packages: write
 
     steps:
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          docker system prune -af
-          df -h
-
-      # The monad-node build compiles the execution C++ and the whole workspace on a 4 vCPU /
-      # 16 GB runner. On 2026-12-09 the job died after 50 minutes with "The hosted runner lost
-      # communication with the server", which is what a runner starved of memory looks like.
-      # Swap keeps the runner agent alive through the memory peaks.
-      - name: Add swap
-        run: |
-          sudo swapoff -a
-          sudo fallocate -l 16G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-          free -h
-
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
