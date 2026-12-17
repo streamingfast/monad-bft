@@ -23,8 +23,6 @@ jobs:
 
     strategy:
       fail-fast: false
-      # We only have a single 16-core runner shared across repos, build one image at a time.
-      max-parallel: 1
       matrix:
         include:
           - image: monad-node
