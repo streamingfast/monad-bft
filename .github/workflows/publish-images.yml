@@ -37,8 +37,32 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      # A recursive checkout also pulls the execution test suites (ethereum-tests, nested
+      # ethereum-tests inside monad-execution-specs, zkevm-standards), gigabytes the builds never
+      # read. Init monad-execution shallow, then only the third_party libs its CMake needs.
+      - name: Checkout monad-execution and needed nested submodules
+        run: |
+          git submodule update --init --depth 1 monad-execution
+          git -C monad-execution submodule update --init --depth 1 --jobs 8 \
+            third_party/asmjit \
+            third_party/aws-lc \
+            third_party/BLAKE3 \
+            third_party/blst \
+            third_party/c-kzg-4844 \
+            third_party/concurrentqueue \
+            third_party/cthash \
+            third_party/ethash \
+            third_party/evmc \
+            third_party/fiber \
+            third_party/immer \
+            third_party/intx \
+            third_party/komihash \
+            third_party/magic_enum \
+            third_party/nlohmann_json \
+            third_party/quill \
+            third_party/silkpre \
+            third_party/unordered_dense
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
